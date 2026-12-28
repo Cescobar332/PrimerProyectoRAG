@@ -27,19 +27,19 @@ def dividir_en_chunks(texto, tamano_chunk = 1000, solapamiento = 200):
         inicio += tamano_chunk - solapamiento
     return chunks
 
-def embed_con_reintentos(texto, task_type, intentos_maximos = 3):
+def embed_con_reintentos(textos, task_type, intentos_maximos = 4):
     for intento in range(intentos_maximos):
         try:
             resultado = client.models.embed_content(
                 model = "gemini-embedding-001",
-                contents = texto,
+                contents = textos,
                 config=types.EmbedContentConfig(task_type=task_type)
             )
-            return resultado.embeddings[0].values
+            return [e.values for e in resultado.embeddings]
         except errors.ClientError as e:
             if e.code == 429:
-                espera = 15 * (intento + 1)
-                print(f"Límite de cuota alcanzado, esperando {espera}s...")
+                espera = 65
+                print(f"Límite de cuota alcanzado, esperando {espera}s (intento {intento + 1}/{intentos_maximos})...")
                 time.sleep(espera)
             else:
                 raise
@@ -109,26 +109,27 @@ for nombre_archivo in os.listdir(carpeta_libros):
 
     cuota_agotada = False
 
-    for i, chunk in enumerate(chunks):
-        id_chunk = f"{nombre_archivo}_chunk_{i}"
-        if id_chunk in ids_ya_guardados:
-            continue
+    TAMANO_LOTE = 100
+    pendientes = [(i, c) for i, c in enumerate(chunks) if f"{nombre_archivo}_chunk_{i}" not in ids_ya_guardados]
 
-        vector = embed_con_reintentos(chunk, "RETRIEVAL_DOCUMENT")
-        if vector is None:
-            print(f"Cuota diaria probablemente agotada. Deteniendo en '{nombre_archivo}', chunk {i}.")
-            print("Vuelve a correr el script mañana para continuar.")
+    for inicio in range(0, len(pendientes), TAMANO_LOTE):
+        lote = pendientes[inicio:inicio + TAMANO_LOTE]
+        textos = [c for _, c in lote]
+
+        vectores = embed_con_reintentos(textos, "RETRIEVAL_DOCUMENT")
+        if vectores is None:
+            print(f"Cuota agotada. Deteniendo en '{nombre_archivo}', chunk {lote[0][0]}.")
             cuota_agotada = True
             break
-
+        
         coleccion.upsert(
-            ids = [id_chunk],
-            embeddings=[vector],
-            documents=[chunk],
-            metadatas=[{"libro": nombre_archivo}]
+            ids = [f"{nombre_archivo}_chunk_{i}" for i, _ in lote],
+            embeddings = vectores,
+            documents = textos,
+            metadatas = [{"libro": nombre_archivo}] * len(lote)
         )
-
-        time.sleep(0.7)
+        print(f" {nombre_archivo}: {inicio + len(lote)}/{len(pendientes)} chunks")
+        time.sleep(60)
 
     if cuota_agotada:
         break
